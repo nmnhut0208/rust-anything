@@ -466,8 +466,9 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "time.clock_gettime(",
             "time.clock_gettime_ns(",
             "os.urandom(",
-            // An aliased import (`from time import time as now_s`) is not seen here: this list
-            // reads the text, and `now_s(` names nothing it knows. `analyze` resolves the alias.
+            // An aliased import (`from time import time as now_s`) is not seen in the text alone:
+            // the Python plugin writes `now_s(` as `time.time(` before a top-level function
+            // reaches this list (`with_imports_resolved`), and `analyze` resolves it itself.
             "datetime.now(",
             "datetime.utcnow(",
             "date.today(",

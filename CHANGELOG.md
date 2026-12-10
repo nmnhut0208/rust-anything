@@ -5,7 +5,9 @@
 - Python: `bridge` and `analyze` count `time.process_time`, `time.thread_time`,
   `time.clock_gettime` and their `_ns` forms as clock reads, as they already did `time.monotonic`
   and `time.perf_counter`. Before, an export that took nothing and returned one of them came out
-  ready and `bridge` scaffolded it, though its one recorded case is one moment.
+  ready and `bridge` scaffolded it, though its one recorded case is one moment. `bridge` also
+  reads a top-level function's calls through the file's imports, as `analyze` does, so
+  `from time import thread_time_ns` followed by `thread_time_ns()` keeps the export in Python too.
 - Go, PHP and C: an export that calls `os.Getgroups()`, `posix_getgroups()` or `getgroups()`
   stays in its language, and `analyze` lists it as reading shared state, as Node's
   `process.getgroups()`, Python's `os.getgroups()` and Ruby's `Process.groups` already did.

@@ -1768,7 +1768,11 @@ fn function(
         blocker = if method {
             super::effects::reason(super::Lang::Python, &names, text(node, source))
         } else {
-            super::effects::function_reason(super::Lang::Python, &names, text(node, source))
+            super::effects::function_reason(
+                super::Lang::Python,
+                &names,
+                &with_imports_resolved(node, source),
+            )
         };
     }
     let (mutates, prints) = if method {
@@ -1789,6 +1793,46 @@ fn function(
         blocker,
         ..Default::default()
     })
+}
+
+/// The function's text with each call written by the name its module gives it, so the effect
+/// lists, which read text, see `from time import thread_time_ns` + `thread_time_ns()` as
+/// `time.thread_time_ns()`, as `analyze` does.
+fn with_imports_resolved(node: Node, source: &str) -> String {
+    let mut root = node;
+    while let Some(parent) = root.parent() {
+        root = parent;
+    }
+    let aliases = import_aliases(root, source);
+    let mut swaps: Vec<(usize, usize, String)> = Vec::new();
+    syntax::walk(node, |n| {
+        if n.kind() == "call"
+            && let Some(f) = n.child_by_field_name("function")
+            && matches!(f.kind(), "identifier" | "attribute")
+        {
+            let callee = text(f, source);
+            // Only a plain dotted name: `f().g` holds a call of its own, swapped by itself.
+            if callee
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+            {
+                let resolved = resolve_alias(callee, &aliases);
+                if resolved != callee {
+                    swaps.push((f.start_byte(), f.end_byte(), resolved));
+                }
+            }
+        }
+    });
+    swaps.sort_by_key(|s| s.0);
+    let mut out = String::new();
+    let mut at = node.start_byte();
+    for (start, end, resolved) in swaps {
+        out.push_str(&source[at..start]);
+        out.push_str(&resolved);
+        at = end;
+    }
+    out.push_str(&source[at..node.end_byte()]);
+    out
 }
 
 /// Whether the body `return`s a `lambda` or a `def` inside the function, at its own level.
@@ -2695,6 +2739,28 @@ mod tests {
         let (fns, _) = exports("m.py", source);
         let f = fns.iter().find(|f| f.name == "f").unwrap();
         assert_eq!(f.blocker.as_deref(), Some("returns a function"), "{f:?}");
+    }
+
+    #[test]
+    fn a_clock_imported_by_name_blocks_the_export() {
+        // `bridge` reads the import as `analyze` does: a bare `thread_time_ns()` from
+        // `from time import ...` is `time.thread_time_ns()`, and so is an alias of it.
+        for source in [
+            "from time import thread_time_ns\ndef f():\n    return thread_time_ns()\n",
+            "from time import process_time as cpu\ndef f():\n    return cpu()\n",
+            "import time as t\ndef f():\n    return t.clock_gettime(t.CLOCK_MONOTONIC)\n",
+            "from time import monotonic_ns\ndef f():\n    return monotonic_ns()\n",
+        ] {
+            let (fns, _) = exports("m.py", source);
+            let blocker = fns[0].blocker.as_deref().unwrap_or_default();
+            assert!(blocker.contains("reads the clock"), "{source}: {blocker:?}");
+        }
+        // A function of the project's own that shares the name reads no clock.
+        let (fns, _) = exports(
+            "m.py",
+            "def thread_time_ns():\n    return 1\ndef f():\n    return thread_time_ns()\n",
+        );
+        assert!(fns.iter().all(|f| f.blocker.is_none()), "{fns:?}");
     }
 
     #[test]
